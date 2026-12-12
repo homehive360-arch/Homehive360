@@ -1,0 +1,79 @@
+name: Isolated member draft test
+on:
+  push:
+    branches: [fix/member-portal-resume]
+    paths: ['.github/workflows/member-draft-test.yml']
+permissions: {}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Start disposable Supabase
+        run: |
+          npx --yes supabase@2 init
+          mkdir -p supabase/migrations
+          cat > supabase/migrations/20261211000000_member_drafts.sql <<'SQL'
+          create table public.member_registration_drafts (
+           user_id uuid primary key references auth.users(id) on delete cascade deferrable initially immediate,
+           name varchar(200) not null default '',
+           category varchar(150) not null default '',
+           phone varchar(40) not null default '',
+           website varchar(500) not null default '',
+           revision uuid not null default gen_random_uuid()
+          );
+          alter table public.member_registration_drafts enable row level security;
+          revoke all on public.member_registration_drafts from public,anon,authenticated;
+          grant select,insert,delete on public.member_registration_drafts to authenticated;
+          grant update(name,category,phone,website,revision) on public.member_registration_drafts to authenticated;
+          create policy member_owns_registration_draft on public.member_registration_drafts
+          for all to authenticated using ((select auth.uid())=user_id) with check ((select auth.uid())=user_id);
+          SQL
+          npx --yes supabase@2 start -x studio,imgproxy,storage-api,realtime,edge-runtime,logflare,vector,postgres-meta,supavisor
+      - name: Test two local member sessions
+        run: |
+          export ANON_KEY=$(npx --yes supabase@2 status -o env | sed -n 's/^ANON_KEY="\(.*\)"$/\1/p')
+          node <<'NODE'
+          const assert = require('node:assert/strict');
+          const {randomUUID} = require('node:crypto');
+          const url='http://127.0.0.1:54321';
+          const key=process.env.ANON_KEY;
+          assert.ok(key);
+          async function call(path, token, method='GET', data){
+            const r=await fetch(url+path,{method,redirect:'error',headers:{apikey:key,authorization:'Bearer '+(token||key),'Content-Type':'application/json',Prefer:'return=representation'},body:data?JSON.stringify(data):undefined});
+            const body=await r.text();
+            if(!r.ok) throw new Error('Local '+method+' returned '+r.status);
+            return body?JSON.parse(body):null;
+          }
+          async function member(){
+           const info={email:randomUUID()+'@example.com',password:randomUUID()+'Aa1!'};
+           await call('/auth/v1/signup',null,'POST',info);
+           return ()=>call('/auth/v1/token?grant_type=password',null,'POST',info);
+          }
+          (async()=>{
+           const loginA=await member(),loginB=await member();
+           const a=await loginA(),b=await loginB();
+           assert.notEqual(a.user.id,b.user.id);
+           const table='/rest/v1/member_registration_drafts', own=table+'?user_id=eq.'+a.user.id;
+           const [draft]=await call(table,a.access_token,'POST',{user_id:a.user.id,name:'Example roofing'});
+           assert.ok(draft.revision);
+           const revised=randomUUID();
+           assert.equal((await call(own+'&revision=eq.'+draft.revision,a.access_token,'PATCH',{category:'Roofing',revision:revised})).length,1);
+           assert.deepEqual(await call(own+'&revision=eq.'+draft.revision,a.access_token,'PATCH',{name:'stale'}),[]);
+           await call('/auth/v1/logout',a.access_token,'POST');
+           assert.deepEqual(await call(own,b.access_token),[]);
+           assert.deepEqual(await call(own,b.access_token,'PATCH',{category:'other'}),[]);
+           assert.deepEqual(await call(own,b.access_token,'DELETE'),[]);
+           await assert.rejects(call(table,null),/returned 40[13]/);
+           const again=await loginA();
+           const [restored]=await call(own,again.access_token);
+           assert.equal(restored.category,'Roofing');
+           assert.equal(restored.revision,revised);
+           assert.equal((await call(own,again.access_token,'DELETE')).length,1);
+           assert.deepEqual(await call(own,again.access_token),[]);
+           console.log('PASS: two logins, recovery, stale writes, isolation, anonymous denial and owner cleanup');
+          })().catch(e=>{console.error(e.message);process.exitCode=1});
+          NODE
