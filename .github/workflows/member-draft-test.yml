@@ -18,6 +18,8 @@ jobs:
           node-version: 22
       - name: Start disposable Supabase
         run: |
+          mkdir -p "$RUNNER_TEMP/localdb"
+          cd "$RUNNER_TEMP/localdb"
           npx --yes supabase@2 init
           mkdir -p supabase/migrations
           cat > supabase/migrations/20261211000000_member_drafts.sql <<'SQL'
@@ -55,7 +57,7 @@ jobs:
           npx --yes supabase@2 start -x studio,imgproxy,storage-api,realtime,edge-runtime,logflare,vector,postgres-meta,supavisor
       - name: Test two local member sessions
         run: |
-          export ANON_KEY=$(npx --yes supabase@2 status -o env | sed -n 's/^ANON_KEY="\(.*\)"$/\1/p')
+          export ANON_KEY=$(npx --yes supabase@2 --workdir "$RUNNER_TEMP/localdb" status -o env | sed -n 's/^ANON_KEY="\(.*\)"$/\1/p')
           node <<'NODE'
           const assert = require('node:assert/strict');
           const {randomUUID} = require('node:crypto');
@@ -100,10 +102,10 @@ jobs:
 
       - name: Exercise the onboarding UI with disposable accounts and a registration stub
         run: |
-          npm install --no-audit --no-fund --no-save playwright@1.56.1
+          npm install --legacy-peer-deps --no-audit --no-fund --no-save playwright@1.56.1
           npx playwright install chromium
           export NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321
-          export NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=$(npx --yes supabase@2 status -o env | sed -n 's/^ANON_KEY="\(.*\)"$/\1/p')
+          export NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=$(npx --yes supabase@2 --workdir "$RUNNER_TEMP/localdb" status -o env | sed -n 's/^ANON_KEY="\(.*\)"$/\1/p')
           export NEXT_TELEMETRY_DISABLED=1
           npx next dev --webpack --hostname 127.0.0.1 > /tmp/app.log 2>&1 &
           trap 'tail -40 /tmp/app.log' ERR
