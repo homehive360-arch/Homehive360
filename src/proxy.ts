@@ -17,4 +17,4 @@ export async function proxy(request:NextRequest){
    return !result.error && result.data?.access_granted===true ? response : deny();
  }catch{return deny()}
 }
-export const config={matcher:['/']};
+export const config={matcher:['/','/hives/:path*','/businesses/:path*','/leads/:path*','/opportunities/:path*','/marketing/:path*','/analytics/:path*','/settings/:path*']};
