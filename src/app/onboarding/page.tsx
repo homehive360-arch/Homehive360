@@ -5,17 +5,18 @@ import {createBrowserSupabase} from '@/lib/supabase/browser';
 const client = () => createBrowserSupabase();
 export default function Onboarding(){
  const [userId,setUserId]=useState<string|null>(null);const [email,setEmail]=useState('');const [password,setPassword]=useState('');const [msg,setMsg]=useState('');const [application,setApplication]=useState<{name:string;review:string;access_granted:boolean;payment_confirmed_at:string|null}|null|undefined>();
+ const [staff,setStaff]=useState(false);
  const activeId=useRef<string|null>(null);
  useEffect(()=>{
    const {data:{subscription}}=client().auth.onAuthStateChange((_event,session)=>{
      const id=session?.user.id??null;
      if(id===activeId.current)return;
      activeId.current=id;
-     setApplication(undefined);setMsg('');setPassword('');setEmail('');setUserId(id);
+     setStaff(false);setApplication(undefined);setMsg('');setPassword('');setEmail('');setUserId(id);
    });
    return ()=>subscription.unsubscribe();
  },[]);
- useEffect(()=>{if(userId)void loadApplication(userId)},[userId]);
+ useEffect(()=>{if(userId){void loadApplication(userId);void client().rpc('can_review_members').then(({data})=>{if(activeId.current===userId)setStaff(data===true)})}},[userId]);
  async function loadApplication(id:string){
    const {data,error}=await client().from('member_applications').select('name,review,access_granted,payment_confirmed_at').eq('user_id',id).maybeSingle();
    if(activeId.current!==id)return;
@@ -28,7 +29,7 @@ export default function Onboarding(){
  return <main style={{maxWidth:610,margin:'40px auto',padding:22}}>
  <div className="eyebrow">HOME HIVE 360</div><h1 className="title">Member application</h1>
  {msg&&<p role="status">{msg}</p>}
- {application===undefined ? (!msg&&<p>Checking your application…</p>) : application ?
+ {staff ? <section className="card"><h2>Staff access</h2><Link href="/admin/reviews" prefetch={false}>Review applications</Link></section> : application===undefined ? (!msg&&<p>Checking your application…</p>) : application ?
  <section className="card"><h2>{application.name}</h2>
  {application.access_granted ? <Link href="/">Open member dashboard</Link> :
  <p role="status">{application.review==='declined'?'Application declined. Contact Home Hive 360 for details.':application.review==='approved'?'Approved. Payment confirmation is required before access opens.':'Application received. Your business and territory are awaiting review.'}</p>}
