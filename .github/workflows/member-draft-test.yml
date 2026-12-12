@@ -37,23 +37,8 @@ jobs:
           grant update(name,category,phone,website,revision) on public.member_registration_drafts to authenticated;
           create policy member_owns_registration_draft on public.member_registration_drafts
           for all to authenticated using ((select auth.uid())=user_id) with check ((select auth.uid())=user_id);
-          create table public.businesses(id uuid primary key default gen_random_uuid(),name text,slug text);
-          create table public.business_users(user_id uuid,business_id uuid references public.businesses,role text);
-          alter table public.business_users enable row level security;
-          alter table public.businesses enable row level security;
-          grant select on public.business_users,public.businesses to authenticated;
-          create policy own on public.business_users for select to authenticated using (auth.uid()=user_id);
-          create policy related on public.businesses for select to authenticated using (exists(select from public.business_users where business_id=id));
-          create function public.create_business_with_owner_and_service(p_name text,p_slug text,p_category text,p_phone text,p_website_url text)
-          returns uuid language plpgsql security definer set search_path='' as $
-          declare b uuid;
-          begin
-            if auth.uid() is null then raise exception 'Sign in'; end if;
-            insert into public.businesses(name,slug) values(p_name,p_slug) returning id into b;
-            insert into public.business_users values(auth.uid(),b,'owner');
-            return b;
-          end $;
           SQL
+          cp "$GITHUB_WORKSPACE/supabase/migrations/20261212000000_member_applications.sql" supabase/migrations/
           npx --yes supabase@2 start -x studio,imgproxy,storage-api,realtime,edge-runtime,logflare,vector,postgres-meta,supavisor
       - name: Test two local member sessions
         run: |
@@ -96,17 +81,26 @@ jobs:
            assert.equal(restored.revision,revised);
            assert.equal((await call(own,again.access_token,'DELETE')).length,1);
            assert.deepEqual(await call(own,again.access_token),[]);
+           const apps='/rest/v1/member_applications';
+           const input={user_id:a.user.id,name:'Example',category:'Roofing',territory:'85001'};
+           await assert.rejects(call(apps,again.access_token,'POST',{...input,review:'approved'}),/returned 40[13]/);
+           await assert.rejects(call(apps,b.access_token,'POST',input),/returned 40[13]/);
+           const [application]=await call(apps,again.access_token,'POST',input);
+           assert.equal(application.access_granted,false);
+           assert.deepEqual(await call(apps,b.access_token),[]);
+           await assert.rejects(call(apps+'?user_id=eq.'+a.user.id,again.access_token,'PATCH',{payment_confirmed_at:new Date()}),/returned 40[13]/);
            console.log('PASS: two logins, recovery, stale writes, isolation, anonymous denial and owner cleanup');
           })().catch(e=>{console.error(e.message);process.exitCode=1});
           NODE
 
-      - name: Exercise the onboarding UI with disposable accounts and a registration stub
+      - name: Exercise the onboarding UI with disposable accounts and simulated review and payment
         run: |
           npm install --legacy-peer-deps --no-audit --no-fund --no-save playwright@1.56.1
           npx playwright install chromium
           export NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321
           export NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=$(npx --yes supabase@2 --workdir "$RUNNER_TEMP/localdb" status -o env | sed -n 's/^ANON_KEY="\(.*\)"$/\1/p')
           export NEXT_TELEMETRY_DISABLED=1
+          export LOCAL_DB=$(docker ps --format '{{.Names}}' | grep '^supabase_db_' | head -1)
           npx next dev --webpack --hostname 127.0.0.1 > /tmp/app.log 2>&1 &
           trap 'tail -40 /tmp/app.log' ERR
           curl -fsS --retry 12 --retry-connrefused --retry-delay 2 http://127.0.0.1:3000/onboarding >/dev/null
@@ -133,6 +127,7 @@ jobs:
               const name=page.getByLabel('Business name',{exact:true});
               await name.fill('Example Roofing');
               await page.getByLabel('Primary service category').fill('Roofing');
+              await page.getByLabel('Service area or ZIP codes').fill('85001');
               await click('Save draft');await visible(page,'Draft saved to your account.');
               const second=await ctx.newPage();await second.goto(url);
               await visible(second,'Your saved draft is restored.');
@@ -141,14 +136,26 @@ jobs:
               await credentials();await click('Sign In');
               await visible(page,'Your saved draft is restored.');
               assert.equal(await name.inputValue(),'Example Roofing');
-              await click('Create Business');
-              await visible(page,'Business registered.');
+              await click('Submit application');
+              const pending='Application received. Your business and territory are awaiting review.';
+              await visible(page,pending);
+              await page.reload();await visible(page,pending);
+              const home=async()=> (await ctx.request.get('http://127.0.0.1:3000/',{maxRedirects:0})).status();
+              const change=sql=>require('node:child_process').execFileSync('docker',['exec',process.env.LOCAL_DB,'psql','-U','postgres','-d','postgres','-v','ON_ERROR_STOP=1','-c',"update public.member_applications set "+sql+" where name='Example Roofing'"]);
+              assert.equal(await home(),307);
+              change('payment_confirmed_at=now()');
+              assert.equal(await home(),307);
+              change("review='approved',payment_confirmed_at=null");
+              await click('Refresh status');
+              await visible(page,'Approved. Payment confirmation is required before access opens.');
+              assert.equal(await home(),307);
+              change('payment_confirmed_at=now()');
+              await click('Refresh status');
               await visible(page,'Open member dashboard');
-              await page.reload();
-              await visible(page,'Save a draft to resume after signing in again.');
-              assert.equal(await name.inputValue(),'');
-              await visible(page,'Open member dashboard');
-              console.log('PASS: mobile viewport, sign-up, draft, two-tab logout, sign-in, restore, registration UI and cleanup');
+              assert.equal(await home(),200);
+              change("review='declined'");
+              assert.equal(await home(),307);
+              console.log('PASS: mobile login, two-tab logout, restore, application, dashboard approval and payment checks');
             }finally{await browser.close()}
           })().catch(e=>{console.error(e.message);process.exitCode=1});
           NODE
