@@ -13,8 +13,12 @@ export async function proxy(request:NextRequest){
    });
    const {data:{user},error}=await db.auth.getUser();
    if(error||!user)return deny();
+   if(request.nextUrl.pathname.startsWith('/admin/reviews')){
+     const staff=await db.rpc('can_review_members');
+     return !staff.error && staff.data===true ? response : deny();
+   }
    const result=await db.from('member_applications').select('access_granted').eq('user_id',user.id).maybeSingle();
    return !result.error && result.data?.access_granted===true ? response : deny();
  }catch{return deny()}
 }
-export const config={matcher:['/','/hives/:path*','/businesses/:path*','/leads/:path*','/opportunities/:path*','/marketing/:path*','/analytics/:path*','/settings/:path*']};
+export const config={matcher:['/admin/reviews/:path*','/','/hives/:path*','/businesses/:path*','/leads/:path*','/opportunities/:path*','/marketing/:path*','/analytics/:path*','/settings/:path*']};
