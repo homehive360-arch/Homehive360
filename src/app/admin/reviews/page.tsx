@@ -64,7 +64,7 @@ export default function Reviews(){
       {list.map(r=><article key={r.user_id}>
        <small>{date(r.submitted_at)} · {r.review} · {r.paid?'Payment confirmed':'Payment unconfirmed'}</small>
        <h2>{r.name}</h2><p>{r.category} · {r.territory}</p>
-       <button onClick={()=>{say('');select(r)}}>{r.review==='pending'?'Review':'View decision'}</button>
+       <button aria-label={(r.review==='pending'?'Review ':'View decision for ')+r.name} onClick={()=>{say('');select(r)}}>{r.review==='pending'?'Review':'View decision'}</button>
       </article>)}
     </> : <article>
       <button disabled={busy} onClick={close}>← Applications</button>
