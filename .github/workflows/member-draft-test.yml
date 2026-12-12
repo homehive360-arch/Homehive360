@@ -175,6 +175,7 @@ jobs:
               assert.ok(await admin.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
               await admin.getByLabel('Search applications').fill('Example Roofing');
               await admin.getByRole('button',{name:'Review Example',exact:true}).waitFor({state:'hidden'});
+              assert.equal(await admin.getByRole('article').count(),1);
               await press('Review Example Roofing');
               assert.ok(await admin.getByRole('button',{name:'Approve',exact:true}).isDisabled());
               await admin.getByRole('checkbox').check();
