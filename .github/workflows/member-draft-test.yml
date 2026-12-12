@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
@@ -121,6 +121,7 @@ jobs:
                 await page.getByLabel('Email',{exact:true}).fill(email);
                 await page.getByLabel('Password',{exact:true}).fill(pw);
               }
+              page.on('pageerror',e=>console.log(e.message.slice(0,120)));
               await page.goto(url);
               await credentials();await click('Create Account');
               await visible(page,'Save a draft to resume after signing in again.');
@@ -143,6 +144,9 @@ jobs:
               const home=async()=> (await ctx.request.get('http://127.0.0.1:3000/',{maxRedirects:0})).status();
               const change=sql=>require('node:child_process').execFileSync('docker',['exec',process.env.LOCAL_DB,'psql','-U','postgres','-d','postgres','-v','ON_ERROR_STOP=1','-c',"update public.member_applications set "+sql+" where name='Example Roofing'"]);
               assert.equal(await home(),307);
+              for(const path of ['hives','businesses','leads','opportunities','marketing','analytics','settings']){
+                assert.equal((await ctx.request.get('http://127.0.0.1:3000/'+path,{maxRedirects:0})).status(),307);
+              }
               change('payment_confirmed_at=now()');
               assert.equal(await home(),307);
               change("review='approved',payment_confirmed_at=null");
