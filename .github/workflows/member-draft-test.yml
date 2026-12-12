@@ -39,6 +39,7 @@ jobs:
           for all to authenticated using ((select auth.uid())=user_id) with check ((select auth.uid())=user_id);
           SQL
           cp "$GITHUB_WORKSPACE/supabase/migrations/20261212000000_member_applications.sql" supabase/migrations/
+          cp "$GITHUB_WORKSPACE/supabase/migrations/20261212010000_application_review.sql" supabase/migrations/
           npx --yes supabase@2 start -x studio,imgproxy,storage-api,realtime,edge-runtime,logflare,vector,postgres-meta,supavisor
       - name: Test two local member sessions
         run: |
@@ -89,6 +90,11 @@ jobs:
            assert.equal(application.access_granted,false);
            assert.deepEqual(await call(apps,b.access_token),[]);
            await assert.rejects(call(apps+'?user_id=eq.'+a.user.id,again.access_token,'PATCH',{payment_confirmed_at:new Date()}),/returned 40[13]/);
+           const queue='/rest/v1/rpc/member_review_queue', decide='/rest/v1/rpc/decide_member_application';
+           const vote={p_applicant:a.user.id,p_decision:'approved',p_note:'Area reviewed'};
+           await assert.rejects(call(queue,null,'POST',{}),/returned 40[13]/);
+           await assert.rejects(call(queue,b.access_token,'POST',{}),/returned 40[13]/);
+           await assert.rejects(call(decide,b.access_token,'POST',vote),/returned 40[13]/);
            console.log('PASS: two logins, recovery, stale writes, isolation, anonymous denial and owner cleanup');
           })().catch(e=>{console.error(e.message);process.exitCode=1});
           NODE
@@ -149,7 +155,41 @@ jobs:
               }
               change('payment_confirmed_at=now()');
               assert.equal(await home(),307);
-              change("review='approved',payment_confirmed_at=null");
+              change("payment_confirmed_at=null");
+              const adminURL='http://127.0.0.1:3000/admin/reviews';
+              assert.equal((await ctx.request.get(adminURL,{maxRedirects:0})).status(),307);
+              const staff=await browser.newContext({viewport:{width:390,height:844}});
+              const admin=await staff.newPage();
+              const press=s=>admin.getByRole('button',{name:s,exact:true}).click();
+              const staffEmail=randomUUID()+'@example.com';
+              await admin.goto(url);
+              await admin.getByLabel('Email',{exact:true}).fill(staffEmail);
+              await admin.getByLabel('Password',{exact:true}).fill(randomUUID()+'Aa1!');
+              await press('Create Account');
+              await visible(admin,'Save a draft to resume after signing in again.');
+              const sql=q=>require('node:child_process').execFileSync('docker',['exec',process.env.LOCAL_DB,'psql','-U','postgres','-d','postgres','-At','-v','ON_ERROR_STOP=1','-c',q]).toString().trim();
+              sql("insert into hh_review.reviewers(user_id) select id from auth.users where email='"+staffEmail+"'");
+              await admin.reload();
+              await admin.getByText('Review applications',{exact:true}).click();
+              await visible(admin,'Example Roofing');
+              assert.ok(await admin.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+              await admin.getByLabel('Search applications').fill('Example Roofing');
+              await press('Review');
+              assert.ok(await admin.getByRole('button',{name:'Approve',exact:true}).isDisabled());
+              await admin.getByRole('checkbox').check();
+              await admin.getByLabel('Internal decision note').fill('Area verified');
+              await press('Approve');await press('Cancel');await press('Approve');await press('Confirm approval');
+              await visible(admin,'Example Roofing approved.');
+              await admin.getByLabel('Search applications').fill('');
+              await press('Review');await admin.getByRole('checkbox').check();
+              await admin.getByLabel('Internal decision note').fill('Territory overlap');
+              await press('Decline');await press('Confirm decline');
+              await visible(admin,'Example declined.');
+              assert.equal(sql('select count(*) from hh_review.decisions'), '2');
+              assert.equal(sql("select count(*) from public.member_applications where review='approved' and payment_confirmed_at is null"),'1');
+              sql('delete from hh_review.reviewers');
+              assert.equal((await staff.request.get(adminURL,{maxRedirects:0})).status(),307);
+              console.log('PASS: reviewer queue, member denial, decisions, audit and revocation');
               await click('Refresh status');
               await visible(page,'Approved. Payment confirmation is required before access opens.');
               assert.equal(await home(),307);
