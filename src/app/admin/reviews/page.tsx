@@ -46,7 +46,7 @@ export default function Reviews(){
      await refresh(data===true?selected.name+' '+choice+'.':'Already reviewed or unavailable. Check the updated list.');
    }catch{await refresh('Decision could not be confirmed. Check the updated list before retrying.')}
  }
- const list=rows.filter(r=>(filter==='all'||r.review===filter)&&[r.name,r.category,r.territory].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+ const list=rows.filter(r=>(filter==='all'||r.review===filter)&&[r.name,r.category,r.territory].some(value=>value.toLowerCase().includes(query.trim().toLowerCase())));
  return <main className={styles.screen}>
    <div className={styles.wrap}>
     <header><strong>HOME HIVE 360</strong><button disabled={busy} onClick={async()=>{
